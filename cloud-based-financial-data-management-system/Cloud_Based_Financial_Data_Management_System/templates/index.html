@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud Financial Data Manager</title>
+<style>
+  :root { --bg:#f5f7fa; --card:#fff; --ink:#1f2933; --muted:#667085; --accent:#2563eb;
+          --good:#15803d; --bad:#b91c1c; --line:#e4e7ec; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--accent); color:#fff; padding:14px 20px; display:flex;
+           justify-content:space-between; align-items:center; }
+  main { max-width:1000px; margin:20px auto; padding:0 16px; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  h2 { margin:0 0 12px; font-size:1.05rem; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  input, select, button { padding:8px 10px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  button { background:var(--accent); color:#fff; border:0; cursor:pointer; }
+  button.link { background:none; color:var(--bad); padding:2px 6px; }
+  button.alt { background:#fff; color:var(--accent); border:1px solid var(--accent); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); font-size:.92rem; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+  .stat b { display:block; font-size:1.4rem; }
+  .income { color:var(--good); } .expense { color:var(--bad); }
+  .hidden { display:none; } #msg { color:var(--bad); min-height:1.2em; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Cloud Financial Data Manager</strong>
+  <span id="who"></span>
+</header>
+
+<main>
+  <section id="auth" class="card">
+    <h2>Sign in</h2>
+    <div class="row">
+      <input id="u" placeholder="Username">
+      <input id="p" type="password" placeholder="Password (6+ chars)">
+      <button onclick="login()">Log in</button>
+      <button class="alt" onclick="registerUser()">Register</button>
+    </div>
+  </section>
+  <div id="msg"></div>
+
+  <div id="app" class="hidden" style="display:none; gap:16px; grid-template-columns:1fr;">
+    <section class="card">
+      <div class="stats">
+        <div class="stat">Income<b class="income" id="sInc">0</b></div>
+        <div class="stat">Expenses<b class="expense" id="sExp">0</b></div>
+        <div class="stat">Net<b id="sNet">0</b></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Accounts</h2>
+      <div class="row">
+        <input id="aName" placeholder="Account name">
+        <input id="aOpen" type="number" step="0.01" placeholder="Opening balance">
+        <input id="aCur" placeholder="USD" size="4">
+        <button onclick="addAccount()">Add account</button>
+      </div>
+      <table><thead><tr><th>Name</th><th>Currency</th><th>Balance</th></tr></thead>
+        <tbody id="accounts"></tbody></table>
+    </section>
+
+    <section class="card">
+      <h2>Add transaction</h2>
+      <div class="row">
+        <select id="tAcc"></select>
+        <select id="tType"><option>income</option><option>expense</option></select>
+        <input id="tCat" placeholder="Category">
+        <input id="tAmt" type="number" step="0.01" placeholder="Amount">
+        <input id="tDate" type="date">
+        <input id="tDesc" placeholder="Description">
+        <button onclick="addTx()">Add</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row" style="justify-content:space-between">
+        <h2>Transactions</h2>
+        <button class="alt" onclick="downloadCsv()">Export CSV</button>
+      </div>
+      <table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Amount</th>
+        <th>Description</th><th></th></tr></thead><tbody id="txs"></tbody></table>
+    </section>
+
+    <section class="card">
+      <h2>Expenses by category</h2>
+      <table><tbody id="cats"></tbody></table>
+    </section>
+  </div>
+</main>
+
+<script>
+let token = localStorage.getItem("token");
+const $ = id => document.getElementById(id);
+const money = n => Number(n).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, method="GET", body) {
+  const res = await fetch(path, {
+    method,
+    headers: {"Content-Type":"application/json", ...(token ? {Authorization:"Bearer "+token} : {})},
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
+  if (!res.ok) throw new Error(data?.error || res.statusText);
+  return data;
+}
+const say = m => $("msg").textContent = m || "";
+
+async function registerUser() {
+  try { await api("/api/register","POST",{username:$("u").value,password:$("p").value});
+        say(""); alert("Registered. Now log in."); } catch(e){ say(e.message); }
+}
+async function login() {
+  try {
+    const d = await api("/api/login","POST",{username:$("u").value,password:$("p").value});
+    token = d.token; localStorage.setItem("token", token); localStorage.setItem("user", d.username);
+    say(""); showApp();
+  } catch(e){ say(e.message); }
+}
+function logout() { localStorage.clear(); token = null; location.reload(); }
+
+async function showApp() {
+  $("auth").classList.add("hidden"); $("auth").style.display = "none";
+  $("app").style.display = "grid";
+  $("who").innerHTML = esc(localStorage.getItem("user")) + ' &nbsp; <button class="alt" onclick="logout()">Log out</button>';
+  $("tDate").valueAsDate = new Date();
+  await refresh();
+}
+
+async function refresh() {
+  try {
+    const [accs, txs, sum] = await Promise.all([api("/api/accounts"), api("/api/transactions"), api("/api/summary")]);
+    $("accounts").innerHTML = accs.map(a =>
+      `<tr><td>${esc(a.name)}</td><td>${esc(a.currency)}</td><td>${money(a.balance)}</td></tr>`).join("");
+    $("tAcc").innerHTML = accs.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join("");
+    $("txs").innerHTML = txs.map(t =>
+      `<tr><td>${esc(t.date)}</td><td class="${t.type}">${t.type}</td><td>${esc(t.category)}</td>
+       <td>${money(t.amount)}</td><td>${esc(t.description)}</td>
+       <td><button class="link" onclick="delTx(${t.id})">delete</button></td></tr>`).join("");
+    $("sInc").textContent = money(sum.total_income);
+    $("sExp").textContent = money(sum.total_expense);
+    $("sNet").textContent = money(sum.net);
+    $("cats").innerHTML = sum.expense_by_category.map(c =>
+      `<tr><td>${esc(c.category)}</td><td>${money(c.total)}</td></tr>`).join("");
+  } catch(e) { if (/token/i.test(e.message)) logout(); else say(e.message); }
+}
+
+async function addAccount() {
+  try { await api("/api/accounts","POST",{name:$("aName").value,opening:$("aOpen").value||0,currency:$("aCur").value||"USD"});
+        $("aName").value=""; say(""); refresh(); } catch(e){ say(e.message); }
+}
+async function addTx() {
+  try {
+    await api("/api/transactions","POST",{account_id:Number($("tAcc").value),type:$("tType").value,
+      category:$("tCat").value,amount:$("tAmt").value,date:$("tDate").value,description:$("tDesc").value});
+    $("tCat").value=$("tAmt").value=$("tDesc").value=""; say(""); refresh();
+  } catch(e){ say(e.message); }
+}
+async function delTx(id) { try { await api("/api/transactions/"+id,"DELETE"); refresh(); } catch(e){ say(e.message); } }
+async function downloadCsv() {
+  const res = await fetch("/api/export.csv", {headers:{Authorization:"Bearer "+token}});
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), {href:url, download:"transactions.csv"});
+  a.click(); URL.revokeObjectURL(url);
+}
+
+if (token) showApp();
+</script>
+</body>
+</html>
